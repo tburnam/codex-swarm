@@ -36,9 +36,19 @@ export interface TaskCounter {
 // ── Agent ─────────────────────────────────────────────────────────────
 
 export type AgentStatus = "idle" | "running" | "failed" | "shutdown";
+export type AgentExitReason = "success" | "timeout" | "error" | "shutdown";
 
 export interface AgentEvent {
-  type: "spawned" | "running" | "idle" | "failed" | "shutdown" | "restarted";
+  type:
+    | "spawned"
+    | "running"
+    | "idle"
+    | "failed"
+    | "shutdown"
+    | "restarted"
+    | "warning"
+    | "retrying"
+    | "policy_updated";
   timestamp: string;        // ISO 8601
   detail?: string;          // optional context (e.g. error message, prompt snippet)
 }
@@ -57,6 +67,12 @@ export interface AgentInfo {
   startedAt: string | null;       // when current/last run started
   durationMs: number | null;      // elapsed ms for current/last run
   currentActivity: string | null; // what agent is actively doing (from streaming)
+  activityDurationMs: number | null; // how long current activity has been running
+  attemptCount: number;
+  maxRetries: number;
+  lastFailureAt: string | null;
+  nextRetryAt: string | null;
+  lastExitReason: AgentExitReason | null;
 }
 
 // ── Tool Response ─────────────────────────────────────────────────────

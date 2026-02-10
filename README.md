@@ -16,8 +16,8 @@ MCP Client (Codex CLI / Claude Code)
   |                               |-- Task Store    (filesystem: ~/.codex-swarm/tasks/)
   |                               '-- Agent Store   (in-memory Codex SDK threads)
   |                                     |
-  |                                     |-> Codex Agent "alice" (codex-mini-latest)
-  |                                     |-> Codex Agent "bob"   (codex-mini-latest)
+  |                                     |-> Codex Agent "alice" (gpt-5-codex)
+  |                                     |-> Codex Agent "bob"   (gpt-5-codex)
   |                                     '-> Codex Agent "carol" (o4-mini)
 ```
 
@@ -75,6 +75,15 @@ Add to your project's `.mcp.json` or global `~/.claude/settings.json`:
 |----------|---------|-------------|
 | `OPENAI_API_KEY` | _(required)_ | OpenAI API key, inherited from the parent process |
 | `CODEX_SWARM_DATA_DIR` | `~/.codex-swarm` | Root directory for persisted team and task data |
+| `CODEX_SWARM_DEFAULT_MODEL` | `gpt-5-codex` | Default model for spawned agents |
+| `CODEX_SWARM_EXEC_TIMEOUT_MS` | `300000` (5 min) | Default max execution time per prompt before abort |
+| `CODEX_SWARM_MAX_RUN_TIMEOUT_MS` | `3600000` (1 hour) | Upper bound for per-agent/per-message `max_run_ms` |
+| `CODEX_SWARM_AUTO_RECOVERY` | `true` | Enable server-side automatic retries for retryable failures |
+| `CODEX_SWARM_MAX_RETRIES` | `3` | Default automatic retries after a failed attempt |
+| `CODEX_SWARM_RETRY_BACKOFF_MS` | `5000` | Default retry backoff base in ms (exponential + jitter) |
+| `CODEX_SWARM_SUPERVISOR_POLL_MS` | `2000` | Supervisor loop polling interval for scheduled retries |
+| `CODEX_SWARM_COMMAND_TIMEOUT_MS` | `30000` | Max time a single tracked activity can run before stuck-abort |
+| `CODEX_SWARM_STUCK_CHECK_INTERVAL_MS` | `5000` | Poll interval for stuck-command detection |
 
 ## Usage
 
@@ -89,33 +98,66 @@ Add to your project's `.mcp.json` or global `~/.claude/settings.json`:
      team_name: "backend",
      agent_name: "alice",
      role: "api-dev",
-     base_instructions: "You are a senior backend engineer. Follow REST conventions.",
-     initial_prompt: "Review the current API structure in /src/api",
-     wait_for_response: true
+     base_instructions: "You are a senior backend engineer. Follow REST conventions."
    )
+   -- Returns immediately. Alice stays idle until messaged.
 
-3. Create tasks with dependencies
+3. Message agents to drive work
+   agent_message(team_name: "backend", agent_name: "alice", prompt: "Review the current API structure in /src/api")
+   -- Returns immediately. Poll with agent_status or wait with agent_wait_for.
+
+4. Poll for completion
+   agent_status(team_name: "backend", agent_name: "alice")
+   -- Returns instantly. Check status: "running" → still working, "idle" → done.
+   -- Read lastResponse for the agent's output when idle.
+
+5. Create tasks with dependencies
    task_create(team_name: "backend", subject: "Migrate /users endpoint", description: "...", owner: "alice")
    task_create(team_name: "backend", subject: "Update API tests", description: "...", blocked_by: [1])
 
-4. Message agents to drive work
-   agent_message(team_name: "backend", agent_name: "alice", prompt: "Start task #1", wait_for_response: true)
-
-5. Update task status as work completes
+6. Update task status as work completes
    task_update(team_name: "backend", task_id: 1, status: "completed")
    -- Task #2 is automatically unblocked
 
-6. Clean up
+7. Clean up
    agent_shutdown(team_name: "backend", agent_name: "alice")
    team_delete(team_name: "backend")
 ```
 
-### Synchronous vs Asynchronous Agents
+### Asynchronous Agents
 
-Most agent tools accept a `wait_for_response` parameter:
+Agent execution is async-only:
+- `agent_spawn`, `agent_message`, and `agent_broadcast` return immediately.
+- Use `agent_status`, `agent_wait_for`, `agent_wait_all`, and `agent_get_result` to track completion and fetch results.
 
-- **`wait_for_response: true`** -- Blocks until the agent finishes and returns the response inline. Use this for sequential workflows where you need the output before proceeding.
-- **`wait_for_response: false`** (default) -- Fires the prompt and returns immediately. The agent runs in the background. Poll with `agent_status` to check when it finishes and read `lastResponse`.
+#### Recommended Pattern
+
+For any non-trivial work, use the fire-and-forget pattern:
+
+```
+# 1. Spawn idle agents (no initial_prompt)
+agent_spawn(team, agent, role, base_instructions)
+
+# 2. Send work (returns immediately, agent runs in background)
+agent_message(team, agent, prompt)
+
+# 3. Check on agent (returns instantly with current state)
+agent_status(team, agent)                  # returns AgentInfo
+
+# 4. Optional: block until one named dependency finishes
+agent_wait_for(team, agent)
+
+# 5. Optional: phase barrier for all agents in team
+agent_wait_all(team)
+
+# 6. Read result when status === "idle"
+#    - lastResponse: the agent's output
+#    - error: populated if status === "failed"
+#    - currentActivity: what the agent is doing right now (while "running")
+#    - pendingMessages: queued work count
+```
+
+`agent_status` is a read-only snapshot of in-memory state -- it always returns instantly. Runtime limits are configurable per agent/message via `max_run_ms` (bounded by server settings).
 
 ### Task Dependencies
 
@@ -179,13 +221,24 @@ Spawn a new Codex agent with custom instructions and configuration. The agent is
 | `agent_name` | string | yes | | Unique name within the team |
 | `role` | string | yes | | Role description (e.g., `"frontend-dev"`, `"tester"`) |
 | `base_instructions` | string | yes | | System-level instructions for the agent |
-| `model` | string | no | `codex-mini-latest` | Codex model to use |
+| `model` | string | no | `gpt-5-codex` | Codex model to use |
 | `cwd` | string | no | server cwd | Working directory for the agent |
 | `sandbox` | enum | no | `workspace-write` | `read-only`, `workspace-write`, or `danger-full-access` |
+| `approval_policy` | enum | no | `never` | `never`, `on-request`, `on-failure`, or `untrusted` |
+| `additional_directories` | string[] | no | | Additional directories the agent can access |
+| `network_access_enabled` | boolean | no | inherited | Sandbox network access override |
+| `web_search_mode` | enum | no | inherited | `disabled`, `cached`, or `live` |
+| `inherit_parent_context` | boolean | no | `true` | Inherit missing execution settings from parent context |
+| `parent_context` | object | no | | Optional parent context override payload |
 | `initial_prompt` | string | no | | Prompt to send immediately after spawning |
-| `wait_for_response` | boolean | no | `false` | Block until initial prompt completes |
+| `max_run_ms` | number | no | inherited default | Per-agent runtime cap per prompt |
+| `auto_restart` | boolean | no | `true` | Enable automatic retries for retryable failures |
+| `max_retries` | number | no | `3` | Automatic retries after first failure |
+| `retry_backoff_ms` | number | no | `5000` | Base retry backoff (exponential + jitter) |
 
 **Returns:** `AgentInfo` -- agent name, team, role, model, status, last response, and error (if any).
+
+If `initial_prompt` is omitted, the spawned agent remains `idle` until `agent_message` is called.
 
 #### `agent_message`
 
@@ -196,21 +249,21 @@ Send a prompt to a specific agent, resuming its thread.
 | `team_name` | string | yes | | Team the agent belongs to |
 | `agent_name` | string | yes | | Agent to message |
 | `prompt` | string | yes | | Message/prompt to send |
-| `wait_for_response` | boolean | no | `false` | Block until agent responds |
+| `max_run_ms` | number | no | agent default | Per-message runtime override |
 
 **Returns:** `AgentInfo`
 
-**Errors:** Throws if the agent is currently `running` (busy) or has been `shutdown`.
+**Queuing:** If the agent is currently `running` or `failed`, the message is queued (up to 20 messages). Queued messages are processed sequentially once the agent is healthy. Throws if the queue is full or the agent has been `shutdown`.
 
 #### `agent_broadcast`
 
-Send a prompt to all agents in a team. Agents that are currently `running` are skipped (the message is not queued). Agents that are `shutdown` are skipped.
+Send a prompt to all agents in a team. `running`/`failed` agents receive queued work. `shutdown` agents are skipped.
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `team_name` | string | yes | | Team to broadcast to |
 | `prompt` | string | yes | | Message to send |
-| `wait_for_response` | boolean | no | `false` | Block until all agents respond |
+| `max_run_ms` | number | no | per-agent default | Runtime override applied to each target agent |
 
 **Returns:** `AgentInfo[]` -- status of each agent after the broadcast.
 
@@ -226,6 +279,7 @@ Check the status of one or all agents in a team. When `agent_name` is omitted, r
 **Returns:** `AgentInfo` (single agent) or `AgentInfo[]` (all agents).
 
 Agent statuses: `idle` (ready for messages), `running` (processing a prompt), `failed` (last prompt errored), `shutdown` (terminated).
+Recovery fields in `AgentInfo` include `attemptCount`, `maxRetries`, `lastFailureAt`, `nextRetryAt`, and `lastExitReason`.
 
 #### `agent_shutdown`
 
@@ -237,6 +291,67 @@ Shut down an agent and remove it from the team roster.
 | `agent_name` | string | yes | Agent to shut down |
 
 **Returns:** `AgentInfo` -- final agent state with `status: "shutdown"`.
+
+#### `agent_restart`
+
+Restart a `failed` or `running` agent. Running agents are force-aborted first. Optionally retries the last prompt.
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `team_name` | string | yes | | Team the agent belongs to |
+| `agent_name` | string | yes | | Agent to restart |
+| `retry_last_prompt` | boolean | no | `false` | Re-run the last prompt after restart |
+
+**Returns:** `AgentInfo`
+
+#### `agent_policy_update`
+
+Update runtime and recovery policy for a live agent without respawning it.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `team_name` | string | yes | Team the agent belongs to |
+| `agent_name` | string | yes | Agent to update |
+| `max_run_ms` | number | no | New default runtime cap per prompt |
+| `auto_restart` | boolean | no | Enable/disable auto-recovery |
+| `max_retries` | number | no | Number of retries after first failure |
+| `retry_backoff_ms` | number | no | New backoff base in ms |
+
+**Returns:** `AgentInfo`
+
+#### `agent_wait`
+
+Wait for the next terminal transition from any agent in a team.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `team_name` | string | yes | Team to wait on |
+| `timeout_ms` | number | no | Max wait in ms (default `300000`) |
+
+**Returns:** `AgentInfo` -- the first agent that transitioned to `idle`, `failed`, or `shutdown`.
+
+#### `agent_wait_for`
+
+Wait for one specific agent to transition to terminal state.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `team_name` | string | yes | Team the agent belongs to |
+| `agent_name` | string | yes | Agent to wait for |
+| `timeout_ms` | number | no | Max wait in ms (default `300000`) |
+
+**Returns:** `AgentInfo` for the target agent.
+
+#### `agent_wait_all`
+
+Wait until all agents in a team are terminal (`idle`, `failed`, or `shutdown`).
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `team_name` | string | yes | Team to wait on |
+| `timeout_ms` | number | no | Max wait in ms (default `300000`) |
+
+**Returns:** Summary object with team counts and full `agents` status list.
 
 ---
 
@@ -332,15 +447,12 @@ The architecture naturally supports nested swarms: a spawned Codex agent can its
 
 This is v0.1.0. The foundation is solid but there are known issues to be aware of:
 
-- **No input validation on names.** Team and agent names are used directly in file paths. Names with special characters or path traversal sequences (e.g., `../`) are not rejected. Restrict names to alphanumeric characters, hyphens, and underscores.
-- **File write atomicity.** The `writeJson` utility intends to do atomic writes via a temp file but the current implementation writes to the target path directly instead of using `rename()`. A process crash during a write could leave corrupted JSON files.
 - **Task ID counter race.** The auto-increment counter uses a read-modify-write cycle on a JSON file without locking. Concurrent `task_create` calls can produce duplicate IDs.
 - **No agent-to-agent messaging.** All communication is hub-and-spoke through the MCP client. Agents cannot message each other directly.
-- **Broadcast skips busy agents.** `agent_broadcast` silently skips agents in `running` state. Messages are not queued for later delivery.
-- **No agent recovery.** An agent in `failed` state is stuck. The only option is to shut it down and spawn a new one.
-- **No task deletion.** Tasks cannot be deleted or cancelled. The only terminal state is `completed`.
+- **Agent state is in-memory.** Restarting the MCP server loses all thread state and retry schedules.
+- **Queued work can stall behind terminal failures.** If retries are exhausted and no manual restart occurs, queued messages remain pending.
 - **No thread cleanup on shutdown.** `agent_shutdown` does not call any cleanup method on the underlying Codex `Thread` object, which may leak resources in long-running sessions.
-- **Sequential broadcast with wait.** When `wait_for_response: true`, broadcast messages agents one at a time rather than in parallel.
+- **Parent-context inheritance depends on caller metadata.** `inherit_parent_context` uses metadata key `codex-swarm/parent-context`; without it, server defaults are used.
 
 ## Development
 

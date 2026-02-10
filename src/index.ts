@@ -78,11 +78,13 @@ Tasks: Analyze & plan → Research codebase → Implement → Review
 ## Guidelines
 - These frameworks target 4-5 agents. For complex tasks spanning many files or subsystems, spawn additional agents — more implementers, domain-specific specialists, or a dedicated debugger.
 - You are the top-level orchestrator. You are responsible for creating the team, spawning the agents, creating the tasks, and monitoring the progress. DO NOT overwrite changes while the team is running. DO NOT code, only orchestrate.
+- If an agent fails, do not take over its implementation work. Let server auto-recovery run, or use agent_restart / agent_policy_update to recover and continue.
+- Keep long-running work asynchronous: message agents, then monitor with agent_status/team_dashboard and tune max_run_ms per agent when needed.
 - For simple tasks, scale down. A one-file fix doesn't need 5 agents.
 - Every agent needs clear base_instructions — this is their system prompt. Include role context, the team's task, file scope, and coding standards.
 - ALWAYS spawn an agent to verify/test the changes. 
 - Use task dependencies (blocked_by) to enforce ordering between phases.
-- Use wait_for_response: false for parallel work, true when you need results before continuing.
+- Prefer agent_wait_for for targeted dependencies and agent_wait_all for phase barriers; use agent_wait for "first completion" workflows.
 - Use team_dashboard to monitor progress during execution.
 - Use team_summary when the team finishes to get all results and a timeline.`,
   },

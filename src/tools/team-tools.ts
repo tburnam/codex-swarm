@@ -99,12 +99,60 @@ export function registerTeamTools(server: McpServer): void {
           failed: agents.filter((a) => a.status === "failed").length,
           shutdown: agents.filter((a) => a.status === "shutdown").length,
         };
+        const retryingAgents = agents.filter(
+          (a) => a.status === "failed" && a.nextRetryAt !== null,
+        );
+        const permanentlyFailedAgents = agents.filter(
+          (a) => a.status === "failed" && a.nextRetryAt === null,
+        );
         const taskProgress = {
           total: tasks.length,
           pending: tasks.filter((t) => t.status === "pending").length,
           inProgress: tasks.filter((t) => t.status === "in_progress").length,
           completed: tasks.filter((t) => t.status === "completed").length,
         };
+
+        // Build warnings
+        const commandTimeoutMs = Number(process.env.CODEX_SWARM_COMMAND_TIMEOUT_MS) || 30_000;
+        const warnings: string[] = [];
+
+        // Flag stuck agents (activity unchanged longer than threshold)
+        for (const a of agents) {
+          if (
+            a.status === "running" &&
+            a.activityDurationMs &&
+            a.activityDurationMs > commandTimeoutMs
+          ) {
+            warnings.push(
+              `Agent "${a.name}" may be stuck — activity "${a.currentActivity}" unchanged for ${Math.round(a.activityDurationMs / 1000)}s`,
+            );
+          }
+        }
+
+        // Flag failed agents
+        const failedAgentNames = agents
+          .filter((a) => a.status === "failed")
+          .map((a) => a.name);
+        if (failedAgentNames.length > 0) {
+          warnings.push(`Failed agents: ${failedAgentNames.join(", ")}`);
+        }
+
+        // Flag workspace conflicts (multiple non-shutdown agents sharing cwd)
+        const cwdMap = new Map<string, string[]>();
+        for (const a of agents) {
+          if (a.status !== "shutdown") {
+            const list = cwdMap.get(a.cwd) || [];
+            list.push(a.name);
+            cwdMap.set(a.cwd, list);
+          }
+        }
+        for (const [cwd, names] of cwdMap) {
+          if (names.length > 1) {
+            warnings.push(
+              `Workspace conflict: agents ${names.join(", ")} share cwd "${cwd}"`,
+            );
+          }
+        }
 
         return respond({
           team: {
@@ -119,9 +167,15 @@ export function registerTeamTools(server: McpServer): void {
             model: a.model,
             status: a.status,
             currentActivity: a.currentActivity,
+            activityDurationMs: a.activityDurationMs,
             startedAt: a.startedAt,
             durationMs: a.durationMs,
             pendingMessages: a.pendingMessages,
+            attemptCount: a.attemptCount,
+            maxRetries: a.maxRetries,
+            lastFailureAt: a.lastFailureAt,
+            nextRetryAt: a.nextRetryAt,
+            lastExitReason: a.lastExitReason,
             lastResponse: a.lastResponse
               ? a.lastResponse.length > 300
                 ? a.lastResponse.slice(0, 300) + "..."
@@ -142,6 +196,22 @@ export function registerTeamTools(server: McpServer): void {
             agents: agentProgress,
             tasks: taskProgress,
           },
+          recovery: {
+            retrying: retryingAgents.map((a) => ({
+              name: a.name,
+              nextRetryAt: a.nextRetryAt,
+              attemptCount: a.attemptCount,
+              maxRetries: a.maxRetries,
+              error: a.error,
+            })),
+            permanentlyFailed: permanentlyFailedAgents.map((a) => ({
+              name: a.name,
+              attemptCount: a.attemptCount,
+              maxRetries: a.maxRetries,
+              error: a.error,
+            })),
+          },
+          warnings,
         });
       } catch (err) {
         return errorResponse(err);
@@ -208,6 +278,11 @@ export function registerTeamTools(server: McpServer): void {
             status: a.status,
             lastResponse: a.lastResponse,
             durationMs: a.durationMs,
+            attemptCount: a.attemptCount,
+            maxRetries: a.maxRetries,
+            lastFailureAt: a.lastFailureAt,
+            nextRetryAt: a.nextRetryAt,
+            lastExitReason: a.lastExitReason,
             events: a.events,
             error: a.error,
           })),
