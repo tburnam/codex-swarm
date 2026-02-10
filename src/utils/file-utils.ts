@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rm, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rm, readdir, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
@@ -19,7 +19,14 @@ export function getTaskDir(teamName: string): string {
 export async function readJson<T>(filePath: string): Promise<T | null> {
   try {
     const raw = await readFile(filePath, "utf-8");
-    return JSON.parse(raw) as T;
+    try {
+      return JSON.parse(raw) as T;
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        throw new Error(`Invalid JSON in ${filePath}: ${err.message}`);
+      }
+      throw err;
+    }
   } catch (err: unknown) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       return null;
@@ -31,15 +38,17 @@ export async function readJson<T>(filePath: string): Promise<T | null> {
 export async function writeJson<T>(filePath: string, data: T): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true });
   const tmpPath = filePath + ".tmp";
-  await writeFile(tmpPath, JSON.stringify(data, null, 2), "utf-8");
-  // Atomic rename via overwrite
-  await writeFile(filePath, JSON.stringify(data, null, 2), "utf-8");
-  // Clean up tmp if it still exists
-  await rm(tmpPath, { force: true });
+  const content = JSON.stringify(data, null, 2);
+  await writeFile(tmpPath, content, "utf-8");
+  await rename(tmpPath, filePath);
 }
 
 export async function removeDir(dirPath: string): Promise<void> {
   await rm(dirPath, { recursive: true, force: true });
+}
+
+export async function removeFile(filePath: string): Promise<void> {
+  await rm(filePath, { force: true });
 }
 
 export async function listDirs(parentDir: string): Promise<string[]> {

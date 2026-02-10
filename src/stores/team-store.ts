@@ -38,12 +38,10 @@ export async function getTeam(teamName: string): Promise<TeamConfig | null> {
 
 export async function listTeams(): Promise<TeamConfig[]> {
   const teamNames = await listDirs(join(getDataDir(), "teams"));
-  const configs: TeamConfig[] = [];
-  for (const name of teamNames) {
-    const cfg = await readJson<TeamConfig>(configPath(name));
-    if (cfg) configs.push(cfg);
-  }
-  return configs;
+  const configs = await Promise.all(
+    teamNames.map((name) => readJson<TeamConfig>(configPath(name))),
+  );
+  return configs.filter((c): c is TeamConfig => c !== null);
 }
 
 export async function addMember(

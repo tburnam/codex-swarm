@@ -88,4 +88,18 @@ describe("team-store", () => {
     const result = await getTeam("deleteme");
     expect(result).toBeNull();
   });
+
+  it("should fail to add member to non-existent team", async () => {
+    const { addMember } = await import("../../src/stores/team-store.js");
+    await expect(
+      addMember("nonexistent-team", { name: "agent1", role: "dev" }),
+    ).rejects.toThrow('Team "nonexistent-team" not found');
+  });
+
+  it("should fail to remove member from non-existent team", async () => {
+    const { removeMember } = await import("../../src/stores/team-store.js");
+    await expect(
+      removeMember("nonexistent-team", "agent1"),
+    ).rejects.toThrow('Team "nonexistent-team" not found');
+  });
 });
